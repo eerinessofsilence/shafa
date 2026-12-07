@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from shafa_control import Account, AccountSessionStore
+from tests.session_fixtures import write_valid_telegram_session
 
 
 def test_session_store_writes_index_and_account_manifest(tmp_path: Path) -> None:
@@ -130,7 +131,7 @@ def test_session_store_copies_imports_and_exports_telegram_sessions(tmp_path: Pa
     source = Account(id="src", name="Source", path="/tmp/project")
     target = Account(id="dst", name="Target", path="/tmp/project")
     source_session = store.telegram_session_file(source)
-    source_session.write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(source_session)
     store.save_telegram_credentials(source, "123456", "hash-value")
 
     store.copy_telegram_session(source, target)

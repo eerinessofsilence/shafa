@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import logging
 import os
@@ -94,6 +95,9 @@ class AccountService:
         self._process_lock = threading.RLock()
         self._processes: dict[str, ManagedAccountProcess] = {}
         self._expected_stops: set[str] = set()
+        self._operation_locks: dict[str, asyncio.Lock] = {}
+        self._shutting_down = False
+        self._shutdown_registered = False
 
     async def list_accounts(self) -> list[AccountRead]:
         payload = await self._read_payload()
@@ -111,10 +115,7 @@ class AccountService:
         return await self._to_model(item)
 
     async def create_account(self, data: AccountCreate) -> AccountRead:
-        payload = await self._read_payload()
         account_id = uuid4().hex
-        while any(str(item.get("id")) == account_id for item in payload):
-            account_id = uuid4().hex
 
         timestamp = datetime.now(UTC).isoformat()
         default_project_path = str(default_project_dir(self.session_store.base_dir))
@@ -140,8 +141,11 @@ class AccountService:
             "created_at": timestamp,
             "updated_at": timestamp,
         }
-        payload.append(record)
-        await self._write_payload(payload)
+        def insert(payload):
+            self._validate_proxy_assignment(proxy_id, account_id=account_id, requires_telegram=bool(data.channel_links))
+            payload.append(record)
+
+        await self.storage.update(insert)
         self._ensure_account_dir(account_id)
         self._sync_account_runtime_state(record)
         self.session_store.mark_pending_telegram_queue_seed(
@@ -151,13 +155,7 @@ class AccountService:
         return await self._to_model(record)
 
     async def update_account(self, account_id: str, data: AccountUpdate) -> AccountRead:
-        payload = await self._read_payload()
-        updated_record: dict | None = None
-
-        for item in payload:
-            if str(item.get("id")) != account_id:
-                continue
-
+        def update(item):
             if data.name is not None:
                 item["name"] = data.name
             if data.path is not None:
@@ -178,29 +176,34 @@ class AccountService:
             )
 
             item["updated_at"] = datetime.now(UTC).isoformat()
-            updated_record = item
-            break
 
-        if updated_record is None:
-            raise NotFoundError(f"Account '{account_id}' not found.")
-
-        await self._write_payload(payload)
+        updated_record = await self._update_record(account_id, update)
         self._sync_account_runtime_state(updated_record)
         LOGGER.info("Updated account %s", account_id)
         log(account_id, "INFO", "Account settings updated.")
         return await self._to_model(updated_record)
 
+    def _operation_lock(self, account_id: str) -> asyncio.Lock:
+        return self._operation_locks.setdefault(account_id, asyncio.Lock())
+
     async def delete_account(self, account_id: str) -> None:
-        await self.stop_account(account_id)
-        account_record = await self._get_record(account_id)
-        self._clear_account_runtime_state(account_record)
-        self._delete_record_sync(account_id)
-        account_dir = self.accounts_dir / account_id
-        if account_dir.exists():
-            shutil.rmtree(account_dir)
-        log(account_id, "INFO", "Account deleted.")
+        async with self._operation_lock(account_id):
+            await self._stop_account(account_id)
+            account_record = await self._get_record(account_id)
+            await asyncio.to_thread(self._clear_account_runtime_state, account_record)
+            await asyncio.to_thread(self._delete_record_sync, account_id)
+            account_dir = self.accounts_dir / account_id
+            if account_dir.exists():
+                await asyncio.to_thread(shutil.rmtree, account_dir)
+            log(account_id, "INFO", "Account deleted.")
 
     async def start_account(self, account_id: str) -> AccountRead:
+        async with self._operation_lock(account_id):
+            if self._shutting_down:
+                raise BadRequestError("Backend завершает работу; запуск аккаунта отменён.")
+            return await self._start_account(account_id)
+
+    async def _start_account(self, account_id: str) -> AccountRead:
         record = await self._get_record(account_id)
         account = self._record_to_account(record)
         running_process = self._active_process(account_id)
@@ -216,13 +219,20 @@ class AccountService:
             )
 
         try:
-            launch_context = self._build_launch_context(account)
+            launch_context = await asyncio.to_thread(self._build_launch_context, account)
             process = self._spawn_process(account, launch_context)
         except BadRequestError as exc:
             self._append_log(account, f"[ERROR] {exc.message}")
             self._update_record_sync(account_id, self._mark_process_failed)
             raise
-        await asyncio.sleep(0.2)
+        if not self._shutdown_registered:
+            atexit.register(self.shutdown_sync)
+            self._shutdown_registered = True
+        try:
+            await asyncio.sleep(0.2)
+        except BaseException:
+            await asyncio.to_thread(self._terminate_process, process)
+            raise
 
         exit_code = process.poll()
         if exit_code is not None:
@@ -260,6 +270,10 @@ class AccountService:
         return await self._to_model(updated_record)
 
     async def stop_account(self, account_id: str) -> AccountRead:
+        async with self._operation_lock(account_id):
+            return await self._stop_account(account_id)
+
+    async def _stop_account(self, account_id: str) -> AccountRead:
         record = await self._get_record(account_id)
         account = self._record_to_account(record)
         managed = self._active_process(account_id)
@@ -273,7 +287,8 @@ class AccountService:
         with self._process_lock:
             self._expected_stops.add(account_id)
 
-        self._terminate_process(managed.process)
+        await asyncio.to_thread(self._terminate_process, managed.process)
+        await asyncio.to_thread(managed.watcher.join, 5)
         updated_record = await self._update_record(
             account_id,
             lambda item: self._mark_process_stopped(item),
@@ -355,58 +370,63 @@ class AccountService:
         )
 
     async def _read_payload(self) -> list[dict]:
-        return self._read_payload_sync()
+        return await asyncio.to_thread(self._read_payload_sync)
 
     async def _write_payload(self, payload: list[dict]) -> None:
-        self._write_payload_sync(payload)
+        await asyncio.to_thread(self._write_payload_sync, payload)
 
     def _read_payload_sync(self) -> list[dict]:
-        with self._records_lock:
-            return [
-                self._normalize_record(item)
-                for item in read_json_list_file(self.storage.path)
-            ]
+        return [self._normalize_record(item) for item in read_json_list_file(self.storage.path)]
 
     def _write_payload_sync(self, payload: list[dict]) -> None:
-        with self._records_lock:
-            try:
-                self.storage.path.parent.mkdir(parents=True, exist_ok=True)
-                normalized_payload = [self._normalize_record(item) for item in payload]
-                self.storage.path.write_text(
-                    json.dumps(normalized_payload, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-            except OSError as exc:
-                raise StorageError(f"Failed to write JSON file: {self.storage.path}") from exc
+        self.storage._write_sync([self._normalize_record(item) for item in payload])
 
     def _delete_record_sync(self, account_id: str) -> None:
-        with self._records_lock:
-            payload = self._read_payload_sync()
+        def delete(payload):
             filtered = [item for item in payload if str(item.get("id")) != account_id]
             if len(filtered) == len(payload):
                 raise NotFoundError(f"Account '{account_id}' not found.")
-            self._write_payload_sync(filtered)
+            payload[:] = filtered
+        self.storage.update_sync(delete)
 
     async def _get_record(self, account_id: str) -> dict:
-        payload = await self._read_payload()
-        for item in payload:
+        for item in await self._read_payload():
             if str(item.get("id")) == account_id:
                 return item
         raise NotFoundError(f"Account '{account_id}' not found.")
 
     async def _update_record(self, account_id: str, update_fn: Callable[[dict], None]) -> dict:
-        return self._update_record_sync(account_id, update_fn)
+        return await asyncio.to_thread(self._update_record_sync, account_id, update_fn)
 
     def _update_record_sync(self, account_id: str, update_fn: Callable[[dict], None]) -> dict:
-        with self._records_lock:
-            payload = self._read_payload_sync()
-            for item in payload:
-                if str(item.get("id")) != account_id:
-                    continue
-                update_fn(item)
-                self._write_payload_sync(payload)
-                return dict(item)
-        raise NotFoundError(f"Account '{account_id}' not found.")
+        def update(payload):
+            for index, item in enumerate(payload):
+                if str(item.get("id")) == account_id:
+                    item = self._normalize_record(item)
+                    update_fn(item)
+                    payload[index] = item
+                    return dict(item)
+            raise NotFoundError(f"Account '{account_id}' not found.")
+        return self.storage.update_sync(update)
+
+    async def shutdown(self) -> None:
+        self._shutting_down = True
+        # Wait for pending launches before taking the final process snapshot.
+        for lock in list(self._operation_locks.values()):
+            async with lock:
+                pass
+        await asyncio.to_thread(self.shutdown_sync)
+
+    def shutdown_sync(self) -> None:
+        self._shutting_down = True
+        with self._process_lock:
+            processes = list(self._processes.values())
+            self._expected_stops.update(managed.account_id for managed in processes)
+        for managed in processes:
+            self._terminate_process(managed.process)
+        for managed in processes:
+            if managed.watcher is not threading.current_thread():
+                managed.watcher.join(timeout=5)
 
     @staticmethod
     def _set_phone_number(item: dict, phone: str) -> None:
@@ -490,6 +510,7 @@ class AccountService:
         )
 
         env = self.runtime.account_env(account)
+        env["SHAFA_PARENT_MONITOR"] = "1"
         if account.channel_links:
             channels_file = self.runtime.export_channel_runtime_config(account)
             env["SHAFA_TELEGRAM_CHANNEL_LINKS_FILE"] = str(channels_file)
@@ -509,7 +530,7 @@ class AccountService:
             return subprocess.Popen(
                 [self.runtime.account_python(account), "main.py", "--shafa"],
                 cwd=cwd,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -576,7 +597,7 @@ class AccountService:
             return
         try:
             if os.name == "nt":
-                process.terminate()
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=5, check=True)
             else:
                 os.killpg(process.pid, signal.SIGTERM)
             process.wait(timeout=5)

@@ -58,6 +58,14 @@ def handle_retryable_product_failure(
         channel_id=channel_id,
     )
     if skipped:
+        if "CREATE_RESULT_UNCERTAIN" in failure_reason:
+            log(
+                "ERROR",
+                "Не удалось подтвердить результат создания товара. "
+                f"message_id={message_id}; автоматический повтор остановлен, "
+                "проверь товар в Shafa перед повторным запуском.",
+            )
+            return attempts, True
         log(
             "WARN",
             "Пропускаю товар после лимита попыток. "

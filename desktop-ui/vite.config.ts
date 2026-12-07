@@ -13,5 +13,17 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("/node_modules/recharts/") || /\/node_modules\/d3-/.test(id)) {
+            return "charts";
+          }
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) {
+            return "react-vendor";
+          }
+        },
+      },
+    },
   },
 });

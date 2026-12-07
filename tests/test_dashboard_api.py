@@ -17,6 +17,7 @@ from telegram_accounts_api.services.account_service import AccountService
 from telegram_accounts_api.services.dashboard_service import DashboardService
 from telegram_accounts_api.utils.account_logging import AccountLogStore, set_account_log_store
 from telegram_accounts_api.utils.storage import JsonListStorage
+from tests.session_fixtures import write_valid_telegram_session
 from tests.asgi_client import SyncASGITestClient, async_dependency
 
 
@@ -28,7 +29,9 @@ class DashboardApiTest(unittest.TestCase):
         self.accounts_file = self.base_dir / "accounts_state.json"
         self.accounts_dir = self.base_dir / "accounts"
         self.local_tz = datetime.now().astimezone().tzinfo or UTC
-        self.now = datetime.now(self.local_tz).replace(microsecond=0)
+        self.now = datetime.now(self.local_tz).replace(
+            hour=12, minute=0, second=0, microsecond=0
+        )
         self.accounts_file.write_text(
             json.dumps(
                 [
@@ -136,7 +139,7 @@ class DashboardApiTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        (account_dir / "telegram.session").write_bytes(b"SQLite format 3\x00payload")
+        write_valid_telegram_session(account_dir / "telegram.session")
         (account_dir / ".env").write_text(
             "SHAFA_TELEGRAM_API_ID=1\nSHAFA_TELEGRAM_API_HASH=hash\n",
             encoding="utf-8",

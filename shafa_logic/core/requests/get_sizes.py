@@ -109,6 +109,8 @@ def _fetch_v5_size_groups(
         data=json.dumps(payload),
     )
     data = read_response_json(resp)
+    if isinstance(data, list):
+        data = data[0] if data else {}
     if data.get("errors"):
         raise RuntimeError(f"GraphQL errors: {data['errors']}")
     catalog = data.get("data", {}).get("catalog") or {}
@@ -131,6 +133,13 @@ def get_sizes(
                 "WARN",
                 f"Не удалось загрузить V3 размеры для {catalog_slug}: {exc}",
             )
+    if not sizes:
+        sizes = v3_sizes
+    if sizes:
+        unique_sizes = {}
+        for size in sizes:
+            unique_sizes[str(size.get("id") or repr(size))] = size
+        sizes = list(unique_sizes.values())
     mappings = build_size_mappings(v3_sizes, v5_size_groups)
     save_sizes(sizes, catalog_slug=catalog_slug, replace_catalog=True)
     save_size_mappings(mappings, catalog_slug=catalog_slug)

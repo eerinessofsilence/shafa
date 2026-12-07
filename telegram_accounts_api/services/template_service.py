@@ -34,50 +34,40 @@ class TemplateService:
         raise NotFoundError(f"Template '{template_id}' not found.")
 
     async def create_template(self, data: MessageTemplateCreate) -> MessageTemplateRead:
-        payload = await self.storage.read()
         template_id = data.id or uuid4().hex
-        if any(str(item.get("id")) == template_id for item in payload):
-            raise ConflictError(f"Template '{template_id}' already exists.")
         timestamp = datetime.now(UTC).isoformat()
         record = {
-            "id": template_id,
-            "name": data.name,
-            "content": data.content,
-            "description": data.description,
-            "created_at": timestamp,
-            "updated_at": timestamp,
+            "id": template_id, "name": data.name, "content": data.content,
+            "description": data.description, "created_at": timestamp, "updated_at": timestamp,
         }
-        payload.append(record)
-        await self.storage.write(payload)
-        LOGGER.info("Created template %s", template_id)
+        def insert(payload):
+            if any(str(item.get("id")) == template_id for item in payload):
+                raise ConflictError(f"Template '{template_id}' already exists.")
+            payload.append(record)
+        await self.storage.update(insert)
         return self._to_model(record)
 
     async def update_template(self, template_id: str, data: MessageTemplateUpdate) -> MessageTemplateRead:
-        payload = await self.storage.read()
-        target: dict | None = None
-        for item in payload:
-            if str(item.get("id")) != template_id:
-                continue
-            for field in ("name", "content", "description"):
-                value = getattr(data, field)
-                if value is not None:
-                    item[field] = value
-            item["updated_at"] = datetime.now(UTC).isoformat()
-            target = item
-            break
-        if target is None:
+        def update(payload):
+            for item in payload:
+                if str(item.get("id")) != template_id:
+                    continue
+                for field in ("name", "content", "description"):
+                    value = getattr(data, field)
+                    if value is not None:
+                        item[field] = value
+                item["updated_at"] = datetime.now(UTC).isoformat()
+                return dict(item)
             raise NotFoundError(f"Template '{template_id}' not found.")
-        await self.storage.write(payload)
-        LOGGER.info("Updated template %s", template_id)
-        return self._to_model(target)
+        return self._to_model(await self.storage.update(update))
 
     async def delete_template(self, template_id: str) -> None:
-        payload = await self.storage.read()
-        filtered = [item for item in payload if str(item.get("id")) != template_id]
-        if len(filtered) == len(payload):
-            raise NotFoundError(f"Template '{template_id}' not found.")
-        await self.storage.write(filtered)
-        LOGGER.info("Deleted template %s", template_id)
+        def delete(payload):
+            filtered = [item for item in payload if str(item.get("id")) != template_id]
+            if len(filtered) == len(payload):
+                raise NotFoundError(f"Template '{template_id}' not found.")
+            payload[:] = filtered
+        await self.storage.update(delete)
 
     async def render_template(self, template_id: str, variables: dict[str, object] | None = None) -> str:
         template = await self.get_template(template_id)

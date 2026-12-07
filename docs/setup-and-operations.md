@@ -73,7 +73,7 @@ There is also a dedicated README in [shafa_logic/README.md](../shafa_logic/READM
 
 ### Python
 
-- Python 3.9+
+- Python 3.11+
 - `pip`
 - virtual environment recommended
 

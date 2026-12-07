@@ -17,6 +17,7 @@ from telegram_accounts_api.services.account_service import AccountService
 from telegram_accounts_api.services.auth_service import AccountAuthService
 from telegram_accounts_api.utils.storage import JsonListStorage
 from tests.asgi_client import SyncASGITestClient, async_dependency
+from tests.session_fixtures import valid_telegram_session_bytes, write_valid_telegram_session
 
 
 def _make_client(tmp_path: Path):
@@ -55,7 +56,7 @@ def _make_client(tmp_path: Path):
             )
             return subprocess.CompletedProcess(args, 0, stdout="password required", stderr="")
         if "--telegram-login-password" in args:
-            store.telegram_session_file(account).write_bytes(b"SQLite format 3\x00payload")
+            write_valid_telegram_session(store.telegram_session_file(account))
             store.telegram_login_state_file(account).write_text(
                 json.dumps(
                     {
@@ -175,7 +176,7 @@ def test_telegram_status_keeps_code_step_when_old_session_exists(tmp_path: Path)
     account_id = created.json()["id"]
     account = Account(id=account_id, name="Test", path="/tmp/project")
 
-    store.telegram_session_file(account).write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(store.telegram_session_file(account))
 
     credentials_response = client.post(
         f"/accounts/{account_id}/auth/telegram/credentials",
@@ -208,7 +209,7 @@ def test_telegram_logout_clears_session_and_returns_init_status(tmp_path: Path) 
     account_id = created.json()["id"]
     account = Account(id=account_id, name="Test", path="/tmp/project")
 
-    store.telegram_session_file(account).write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(store.telegram_session_file(account))
     store.telegram_login_state_file(account).write_text(
         json.dumps(
             {
@@ -250,7 +251,7 @@ def test_telegram_copy_session_copies_session_and_credentials(tmp_path: Path) ->
     source = Account(id=source_id, name="Source", path="/tmp/project", phone_number="+380501112233")
     target = Account(id=target_id, name="Target", path="/tmp/project")
 
-    store.telegram_session_file(source).write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(store.telegram_session_file(source))
     store.telegram_credentials_file(source).write_text(
         "SHAFA_TELEGRAM_API_ID=777000\nSHAFA_TELEGRAM_API_HASH=secret-hash\n",
         encoding="utf-8",
@@ -316,7 +317,7 @@ def test_telegram_import_session_saves_uploaded_file(tmp_path: Path) -> None:
         files={
             "file": (
                 "telegram.session",
-                b"SQLite format 3\x00payload",
+                valid_telegram_session_bytes(),
                 "application/octet-stream",
             )
         },
@@ -325,7 +326,7 @@ def test_telegram_import_session_saves_uploaded_file(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json()["connected"] is True
     assert response.json()["current_step"] == "SUCCESS"
-    assert store.telegram_session_file(account).read_bytes() == b"SQLite format 3\x00payload"
+    assert store.is_valid_telegram_session(account) is True
 
     account_payload = client.get(f"/accounts/{account_id}").json()
     assert account_payload["telegram_session_exists"] is True
@@ -355,7 +356,7 @@ def test_telegram_status_backfills_phone_from_authorized_session(tmp_path: Path)
     )
     account = Account(id=created.id, name=created.name, path=created.path)
     store.telegram_session_file(account).parent.mkdir(parents=True, exist_ok=True)
-    store.telegram_session_file(account).write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(store.telegram_session_file(account))
     auth_service.telegram_auth.persist_auth_state(
         account,
         current_auth_step="SUCCESS",

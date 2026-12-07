@@ -43,6 +43,10 @@ npm install
 npm run dev
 ```
 
+Use Python 3.11 or newer. The backend relies on standard-library and typing features introduced in Python 3.10–3.11.
+
+On Windows, install Python 3.11+, Node.js, and the project dependencies, then run `scripts\start-windows-dev.bat` from the project folder. The Electron app starts its own backend. `scripts\start-windows-dev.vbs` runs the same launcher without a console window.
+
 Electron should open the dashboard and start the FastAPI backend automatically. Add account credentials through the app before using Telegram or Shafa actions. See the [operations guide](docs/setup-and-operations.md) for environment variables, storage paths, builds, and troubleshooting.
 
 ## Tests, security, and limitations

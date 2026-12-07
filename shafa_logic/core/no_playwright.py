@@ -294,13 +294,14 @@ def _request_json(
     cookies: list[dict],
     preview: int = 2000,
     operation_name: Optional[str] = None,
+    retry_on_uncertain: bool = True,
 ) -> dict:
     cookie_header = _build_cookie_header(cookies)
     merged_headers = dict(headers)
     if cookie_header:
         merged_headers["Cookie"] = cookie_header
     retryable = {500, 502, 503, 504, 520, 521, 522, 524}
-    retries = _http_retry_count()
+    retries = _http_retry_count() if retry_on_uncertain else 0
     delay = _http_retry_delay()
     last_error: Optional[Exception] = None
     proxy_config = load_runtime_proxy_config()
@@ -803,12 +804,16 @@ def create_product(
 
     def request(payload_data: dict) -> dict:
         _log_create_product_payload(payload_data)
-        data = _request_json(
-            API_URL,
-            json.dumps(payload_data).encode("utf-8"),
-            headers,
-            cookies,
-        )
+        try:
+            data = _request_json(
+                API_URL,
+                json.dumps(payload_data).encode("utf-8"),
+                headers,
+                cookies,
+                retry_on_uncertain=False,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"CREATE_RESULT_UNCERTAIN: {exc}") from exc
         _log_create_product_response(data)
         return data
 
@@ -832,7 +837,10 @@ def create_product(
         if errors:
             raise RuntimeError(f"GraphQL errors: {errors}")
 
-    return data.get("data", {}).get("createProduct") or {}
+    product = data.get("data", {}).get("createProduct") or {}
+    if not product.get("createdProduct", {}).get("id"):
+        raise RuntimeError("Product creation response did not include a product ID")
+    return product
 
 
 def main() -> None:

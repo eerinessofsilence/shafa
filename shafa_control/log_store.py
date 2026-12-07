@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Iterable, Optional
 
 DEFAULT_MAX_LOG_BYTES = 10 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 5
+MAX_IN_MEMORY_LOG_RECORDS = 5000
 
 
 @dataclass
@@ -29,7 +31,7 @@ class LogStore:
         self.root_dir = root_dir
         self.root_dir.mkdir(parents=True, exist_ok=True)
         self.all_logs_file = self.root_dir / "all.log"
-        self.records: list[LogRecord] = []
+        self.records: deque[LogRecord] = deque(maxlen=MAX_IN_MEMORY_LOG_RECORDS)
         self.max_log_bytes = self._env_int(
             "SHAFA_MAX_LOG_FILE_BYTES",
             DEFAULT_MAX_LOG_BYTES,
@@ -63,7 +65,7 @@ class LogStore:
         return result
 
     def replace(self, records: Iterable[LogRecord]) -> None:
-        self.records = list(records)
+        self.records = deque(records, maxlen=MAX_IN_MEMORY_LOG_RECORDS)
 
     def _append_line(self, path: Path, line: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

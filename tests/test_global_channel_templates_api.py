@@ -11,6 +11,7 @@ from telegram_accounts_api.models.channel_template import ResolvedTelegramChanne
 from telegram_accounts_api.services.account_service import AccountService
 from telegram_accounts_api.services.channel_template_service import ChannelTemplateService
 from telegram_accounts_api.utils.storage import JsonListStorage
+from tests.session_fixtures import write_valid_telegram_session
 from tests.asgi_client import SyncASGITestClient, async_dependency
 
 
@@ -160,7 +161,7 @@ class GlobalChannelTemplatesApiTest(unittest.TestCase):
         )
         account_dir = self.base_dir / "accounts" / "acc-1"
         account_dir.mkdir(parents=True, exist_ok=True)
-        (account_dir / "telegram.session").write_bytes(b"SQLite format 3\x00payload")
+        write_valid_telegram_session(account_dir / "telegram.session")
         captured: list[tuple[str, list[str]]] = []
 
         class FakeTelegramService:

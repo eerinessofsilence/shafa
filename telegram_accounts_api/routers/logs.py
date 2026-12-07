@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import hmac
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -89,6 +92,12 @@ async def stream_account_logs(
     service: AccountService = Depends(get_account_service),
     store: AccountLogStore = Depends(get_account_log_store),
 ) -> None:
+    expected = os.getenv("SHAFA_API_TOKEN", "").strip()
+    if expected and not hmac.compare_digest(
+        websocket.query_params.get("access_token", ""), expected
+    ):
+        await websocket.close(code=4401)
+        return
     try:
         await service.get_account(account_id)
     except Exception:
@@ -99,7 +108,33 @@ async def stream_account_logs(
     subscription_id, queue = store.subscribe(account_id)
     try:
         while True:
-            entry = await queue.get()
+            if not hasattr(websocket, "receive"):
+                entry = await queue.get()
+                await websocket.send_json(
+                    {
+                        "index": entry.index,
+                        "account_id": entry.account_id,
+                        "timestamp": entry.timestamp.isoformat(),
+                        "level": entry.level,
+                        "message": entry.message,
+                    }
+                )
+                continue
+            next_entry = asyncio.create_task(queue.get())
+            disconnect = asyncio.create_task(websocket.receive())
+            done, pending = await asyncio.wait(
+                {next_entry, disconnect}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if disconnect in done:
+                if disconnect.result().get("type") == "websocket.disconnect":
+                    return
+                if next_entry not in done:
+                    continue
+            entry = next_entry.result()
             await websocket.send_json(
                 {
                     "index": entry.index,

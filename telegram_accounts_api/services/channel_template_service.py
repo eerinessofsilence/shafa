@@ -46,30 +46,18 @@ class ChannelTemplateService:
         raise NotFoundError(f"Channel template '{template_id}' not found.")
 
     async def create_global_template(self, data: ChannelTemplateCreate) -> ChannelTemplateRead:
-        payload = await self._read_payload()
-        if self._has_global_template_name(payload, data.name, data.type):
-            raise BadRequestError(
-                f"Channel template with name '{data.name}' already exists for type '{data.type}'."
-            )
-        template_id = self._create_unique_template_id(payload)
-        try:
-            clean_links = sanitize_channel_links(data.links)
-        except ValueError as exc:
-            raise BadRequestError(str(exc)) from exc
+        clean_links = sanitize_channel_links(data.links)
         timestamp = datetime.now(UTC).isoformat()
         record = {
-            "id": template_id,
-            "account_id": None,
-            "name": data.name,
-            "type": data.type,
-            "links": clean_links,
-            "resolved_channels": [],
-            "created_at": timestamp,
-            "updated_at": timestamp,
+            "id": uuid4().hex, "account_id": None, "name": data.name,
+            "type": data.type, "links": clean_links, "resolved_channels": [],
+            "created_at": timestamp, "updated_at": timestamp,
         }
-        payload.append(record)
-        await self.storage.write(payload)
-        LOGGER.info("Created global channel template %s", template_id)
+        def insert(payload):
+            if self._has_global_template_name(payload, data.name, data.type):
+                raise BadRequestError(f"Channel template with name '{data.name}' already exists for type '{data.type}'.")
+            payload.append(record)
+        await self._mutate(insert)
         return self._to_model(record)
 
     async def resolve_global_channel_links(
@@ -107,53 +95,29 @@ class ChannelTemplateService:
             raise last_error
         raise BadRequestError("Не удалось проверить Telegram-канал.")
 
-    async def update_global_template(
-        self,
-        template_id: str,
-        data: ChannelTemplateUpdate,
-    ) -> ChannelTemplateRead:
-        payload = await self._read_payload()
-        updated_record: dict | None = None
-        for item in payload:
-            if not self._is_global_template(item) or str(item.get("id")) != template_id:
-                continue
-
-            next_name = data.name if data.name is not None else str(item.get("name") or "").strip()
-            next_type = data.type if data.type is not None else self._normalize_template_type(item.get("type"))
-            if self._has_global_template_name(payload, next_name, next_type, excluding_id=template_id):
-                raise BadRequestError(
-                    f"Channel template with name '{next_name}' already exists for type '{next_type}'."
-                )
-
-            item["name"] = next_name
-            item["type"] = next_type
-            if data.links is not None:
-                try:
-                    item["links"] = sanitize_channel_links(data.links)
-                except ValueError as exc:
-                    raise BadRequestError(str(exc)) from exc
-                item["resolved_channels"] = []
-            item["updated_at"] = datetime.now(UTC).isoformat()
-            updated_record = item
-            break
-
-        if updated_record is None:
+    async def update_global_template(self, template_id: str, data: ChannelTemplateUpdate) -> ChannelTemplateRead:
+        def update(payload):
+            for item in payload:
+                if not self._is_global_template(item) or str(item.get("id")) != template_id:
+                    continue
+                name = data.name if data.name is not None else item["name"]
+                kind = data.type if data.type is not None else self._normalize_template_type(item.get("type"))
+                if self._has_global_template_name(payload, name, kind, excluding_id=template_id):
+                    raise BadRequestError(f"Channel template with name '{name}' already exists for type '{kind}'.")
+                item.update(name=name, type=kind, updated_at=datetime.now(UTC).isoformat())
+                if data.links is not None:
+                    item.update(links=sanitize_channel_links(data.links), resolved_channels=[])
+                return dict(item)
             raise NotFoundError(f"Channel template '{template_id}' not found.")
-        await self.storage.write(payload)
-        LOGGER.info("Updated global channel template %s", template_id)
-        return self._to_model(updated_record)
+        return self._to_model(await self._mutate(update))
 
     async def delete_global_template(self, template_id: str) -> None:
-        payload = await self._read_payload()
-        filtered = [
-            item
-            for item in payload
-            if not (self._is_global_template(item) and str(item.get("id")) == template_id)
-        ]
-        if len(filtered) == len(payload):
-            raise NotFoundError(f"Channel template '{template_id}' not found.")
-        await self.storage.write(filtered)
-        LOGGER.info("Deleted global channel template %s", template_id)
+        def delete(payload):
+            filtered = [item for item in payload if not (self._is_global_template(item) and str(item.get("id")) == template_id)]
+            if len(filtered) == len(payload):
+                raise NotFoundError(f"Channel template '{template_id}' not found.")
+            payload[:] = filtered
+        await self._mutate(delete)
 
     async def list_templates(self, account_id: str | None = None) -> list[ChannelTemplateRead]:
         payload = await self._read_payload()
@@ -195,104 +159,65 @@ class ChannelTemplateService:
 
     async def create_template(self, account_id: str, data: ChannelTemplateCreate, telegram_service) -> ChannelTemplateRead:
         await self.account_service.get_account(account_id)
-        payload = await self._read_payload()
-        if any(
-            str(item.get("account_id")) == account_id
-            and str(item.get("name") or "").strip() == data.name
-            for item in payload
-        ):
-            raise BadRequestError(
-                f"Channel template with name '{data.name}' already exists for account '{account_id}'."
-            )
-        template_id = self._create_unique_template_id(payload)
-        try:
-            clean_links = sanitize_channel_links(data.links)
-        except ValueError as exc:
-            raise BadRequestError(str(exc)) from exc
-        resolved_channels = await telegram_service.resolve_channel_links(account_id, clean_links)
+        links = sanitize_channel_links(data.links)
+        channels = await telegram_service.resolve_channel_links(account_id, links)
         timestamp = datetime.now(UTC).isoformat()
         record = {
-            "id": template_id,
-            "account_id": account_id,
-            "name": data.name,
-            "type": data.type,
-            "links": clean_links,
-            "resolved_channels": [channel.model_dump() for channel in resolved_channels],
-            "created_at": timestamp,
-            "updated_at": timestamp,
+            "id": uuid4().hex, "account_id": account_id, "name": data.name,
+            "type": data.type, "links": links,
+            "resolved_channels": [channel.model_dump() for channel in channels],
+            "created_at": timestamp, "updated_at": timestamp,
         }
-        payload.append(record)
-        await self.storage.write(payload)
-        LOGGER.info("Created channel template %s for account %s", template_id, account_id)
+        def insert(payload):
+            if any(str(item.get("account_id")) == account_id and item.get("name") == data.name for item in payload):
+                raise BadRequestError(f"Channel template with name '{data.name}' already exists for account '{account_id}'.")
+            payload.append(record)
+        await self._mutate(insert)
         return self._to_model(record)
 
-    async def update_template(
-        self,
-        account_id: str,
-        template_name: str,
-        data: ChannelTemplateUpdate,
-        telegram_service,
-    ) -> ChannelTemplateRead:
+    async def update_template(self, account_id: str, template_name: str, data: ChannelTemplateUpdate, telegram_service) -> ChannelTemplateRead:
         await self.account_service.get_account(account_id)
-        payload = await self._read_payload()
-        updated_record: dict | None = None
-        for item in payload:
-            if str(item.get("account_id")) != account_id:
-                continue
-            if str(item.get("name") or "").strip() != template_name.strip():
-                continue
-            if data.name is not None:
-                if any(
-                    str(other.get("account_id")) == account_id
-                    and str(other.get("name") or "").strip() == data.name
-                    and str(other.get("id")) != str(item.get("id"))
-                    for other in payload
-                ):
-                    raise BadRequestError(
-                        f"Channel template with name '{data.name}' already exists for account '{account_id}'."
-                    )
-                item["name"] = data.name
-            if data.type is not None:
-                item["type"] = data.type
-            if data.links is not None:
-                try:
-                    clean_links = sanitize_channel_links(data.links)
-                except ValueError as exc:
-                    raise BadRequestError(str(exc)) from exc
-                item["links"] = clean_links
-                resolved_channels = await telegram_service.resolve_channel_links(account_id, clean_links)
-                item["resolved_channels"] = [channel.model_dump() for channel in resolved_channels]
-            item["updated_at"] = datetime.now(UTC).isoformat()
-            updated_record = item
-            break
-        if updated_record is None:
+        links = sanitize_channel_links(data.links) if data.links is not None else None
+        channels = await telegram_service.resolve_channel_links(account_id, links) if links is not None else None
+        def update(payload):
+            for item in payload:
+                if str(item.get("account_id")) != account_id or str(item.get("name") or "").strip() != template_name.strip():
+                    continue
+                if data.name is not None:
+                    if any(str(other.get("account_id")) == account_id and other.get("name") == data.name and other.get("id") != item.get("id") for other in payload):
+                        raise BadRequestError(f"Channel template with name '{data.name}' already exists for account '{account_id}'.")
+                    item["name"] = data.name
+                if data.type is not None:
+                    item["type"] = data.type
+                if links is not None:
+                    item.update(links=links, resolved_channels=[channel.model_dump() for channel in channels])
+                item["updated_at"] = datetime.now(UTC).isoformat()
+                return dict(item)
             raise NotFoundError(f"Channel template '{template_name}' not found for account '{account_id}'.")
-        await self.storage.write(payload)
-        LOGGER.info("Updated channel template %s for account %s", template_name, account_id)
-        return self._to_model(updated_record)
+        return self._to_model(await self._mutate(update))
 
     async def delete_template(self, account_id: str, template_name: str) -> None:
         await self.account_service.get_account(account_id)
-        payload = await self._read_payload()
-        filtered = [
-            item
-            for item in payload
-            if not (
-                str(item.get("account_id")) == account_id
-                and str(item.get("name") or "").strip() == template_name.strip()
-            )
-        ]
-        if len(filtered) == len(payload):
-            raise NotFoundError(f"Channel template '{template_name}' not found for account '{account_id}'.")
-        await self.storage.write(filtered)
-        LOGGER.info("Deleted channel template %s for account %s", template_name, account_id)
+        def delete(payload):
+            filtered = [item for item in payload if not (str(item.get("account_id")) == account_id and str(item.get("name") or "").strip() == template_name.strip())]
+            if len(filtered) == len(payload):
+                raise NotFoundError(f"Channel template '{template_name}' not found for account '{account_id}'.")
+            payload[:] = filtered
+        await self._mutate(delete)
+
+    async def _mutate(self, action):
+        def mutate(payload):
+            normalized, _ = self._normalize_storage_payload(payload)
+            payload[:] = normalized
+            return action(payload)
+        return await self.storage.update(mutate)
 
     async def _read_payload(self) -> list[dict]:
         payload = await self.storage.read()
-        normalized_payload, changed = self._normalize_storage_payload(payload)
+        normalized, changed = self._normalize_storage_payload(payload)
         if changed:
-            await self.storage.write(normalized_payload)
-        return normalized_payload
+            return await self._mutate(lambda current: list(current))
+        return normalized
 
     @classmethod
     def _normalize_storage_payload(cls, payload: list[dict]) -> tuple[list[dict], bool]:

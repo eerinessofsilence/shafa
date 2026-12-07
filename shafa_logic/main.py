@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 import argparse
 
+if sys.version_info < (3, 11):
+    raise SystemExit("Shafa Control требует Python 3.11 или новее.")
+
 from utils.stdio import install_safe_stdio
 
 install_safe_stdio()
@@ -398,6 +401,30 @@ def _start_background_telegram_scanner() -> tuple[threading.Event, threading.Thr
     return stop_event, thread
 
 
+def _start_parent_monitor() -> None:
+    if os.getenv("SHAFA_PARENT_MONITOR") != "1":
+        return
+
+    def monitor() -> None:
+        # EOF also detects a crashed backend; no PID reuse or polling is involved.
+        sys.stdin.buffer.read()
+        if os.name == "nt":
+            import subprocess
+
+            subprocess.run(
+                ["taskkill", "/PID", str(os.getpid()), "/T", "/F"],
+                capture_output=True,
+                timeout=10,
+            )
+        else:
+            import signal
+
+            os.killpg(os.getpgrp(), signal.SIGTERM)
+        os._exit(0)
+
+    threading.Thread(target=monitor, name="backend-parent-monitor", daemon=True).start()
+
+
 def _start_disabled_deactivation_thread(name: str) -> tuple[threading.Event, threading.Thread]:
     stop_event = threading.Event()
     stop_event.set()
@@ -574,7 +601,9 @@ def run_periodic(action: Callable[[], None], label: str, shafa: bool | None = No
     if shafa == False:
         minutes = _prompt_minutes()
     else:
-        minutes = 5
+        minutes = int(os.getenv("SHAFA_TIMER_MINUTES", "5"))
+        if not 1 <= minutes <= 1440:
+            raise ValueError("SHAFA_TIMER_MINUTES должен быть от 1 до 1440.")
     if minutes is None:
         return
     interval = minutes * 60
@@ -1636,6 +1665,7 @@ def main(
         print("Вход в Telegram завершён.")
         return
     if shafa:
+        _start_parent_monitor()
         _bootstrap_new_account_telegram_queue_if_needed()
         sync_channels_from_runtime_config()
         os.environ["SHAFA_BACKGROUND_TELEGRAM_SCANNER"] = "1"

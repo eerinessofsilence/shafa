@@ -28,6 +28,8 @@ def _resolve_npm_command() -> str:
 
 
 def main() -> None:
+    if sys.version_info < (3, 11):
+        raise RuntimeError("Python 3.11 or newer is required to run Shafa Control.")
     root = Path(__file__).resolve().parent
     desktop_ui = root / "desktop-ui"
     command = [_resolve_npm_command(), "run", "dev"]
@@ -36,7 +38,7 @@ def main() -> None:
     subprocess.run(
         command,
         cwd=desktop_ui,
-        env={**os.environ},
+        env={**os.environ, "SHAFA_BACKEND_PYTHON": sys.executable},
         check=True,
     )
 

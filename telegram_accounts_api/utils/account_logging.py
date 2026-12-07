@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 _MAX_LOG_ENTRIES_PER_ACCOUNT = 1000
+_MAX_SUBSCRIBER_QUEUE_SIZE = 1000
 _DEFAULT_ACCOUNT_LOG_RETENTION_SECONDS = 24 * 60 * 60
 _ACCOUNT_LOGGER_NAME = "telegram_accounts_api.account"
 _HANDLER_NAME = "telegram_accounts_api.account_log_handler"
@@ -624,7 +625,9 @@ class AccountLogStore:
             subscribers = list(self._subscribers.get(normalized_account_id, {}).values())
         for subscriber in subscribers:
             try:
-                subscriber.loop.call_soon_threadsafe(subscriber.queue.put_nowait, entry)
+                subscriber.loop.call_soon_threadsafe(
+                    _enqueue_log_entry, subscriber.queue, entry
+                )
             except RuntimeError:
                 self.unsubscribe(normalized_account_id, subscriber.id)
         return entry
@@ -686,7 +689,7 @@ class AccountLogStore:
         subscription = _Subscriber(
             id=uuid.uuid4().hex,
             loop=asyncio.get_running_loop(),
-            queue=asyncio.Queue(),
+            queue=asyncio.Queue(maxsize=_MAX_SUBSCRIBER_QUEUE_SIZE),
         )
         with self._lock:
             self._subscribers[normalized_account_id][subscription.id] = subscription
@@ -701,6 +704,20 @@ class AccountLogStore:
             subscribers.pop(subscription_id, None)
             if not subscribers:
                 self._subscribers.pop(normalized_account_id, None)
+
+
+def _enqueue_log_entry(
+    queue: asyncio.Queue[AccountLogEntry], entry: AccountLogEntry
+) -> None:
+    if queue.full():
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+    try:
+        queue.put_nowait(entry)
+    except asyncio.QueueFull:
+        pass
 
 
 class AccountLogHandler(logging.Handler):

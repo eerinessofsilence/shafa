@@ -31,7 +31,7 @@ class TelegramSubscriptionTests(unittest.TestCase):
     def test_runtime_json_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             channels_path = Path(temp_dir) / "shafa_telegram_channels.json"
-            expected = [(-1001, "Channel One", "main"), (-1002, "Channel Two", "main")]
+            expected = [(-1001, "Channel One", "main extra_photos"), (-1002, "Channel Two", "main extra_photos")]
 
             with patch("telegram_subscription.sync._mirror_channels_to_db"):
                 set_telegram_channels(expected, path=channels_path)
@@ -54,7 +54,7 @@ class TelegramSubscriptionTests(unittest.TestCase):
         with patch("telegram_subscription.sync._get_peer_id", return_value=-100123):
             result = _channel_tuple_from_entity(entity)
 
-        self.assertEqual(result, (-100123, "Sample Channel", "main"))
+        self.assertEqual(result, (-100123, "Sample Channel", "main extra_photos"))
 
     def test_full_pipeline_resolves_link_to_tuple(self) -> None:
         client = object()
@@ -70,9 +70,9 @@ class TelegramSubscriptionTests(unittest.TestCase):
             telegram_client_cls.return_value.return_value.__aenter__.return_value = client
             result = asyncio.run(_resolve_channel_tuples(["https://t.me/generation_drop"]))
 
-        self.assertEqual(result, [(-1001801709326, "GENERATION DROP / OPT 🌊", "main")])
-        ensure_membership.assert_awaited_once_with(client, "https://t.me/generation_drop")
-        fetch_response.assert_awaited_once_with(client, "https://t.me/generation_drop")
+        self.assertEqual(result, [(-1001801709326, "GENERATION DROP / OPT 🌊", "main extra_photos")])
+        ensure_membership.assert_awaited_once_with(telegram_client_cls.return_value.return_value, "https://t.me/generation_drop")
+        fetch_response.assert_awaited_once_with(telegram_client_cls.return_value.return_value, "https://t.me/generation_drop")
 
     def test_full_pipeline_prefers_entity_resolution_without_id_bot(self) -> None:
         client = object()
@@ -90,8 +90,8 @@ class TelegramSubscriptionTests(unittest.TestCase):
             telegram_client_cls.return_value.return_value.__aenter__.return_value = client
             result = asyncio.run(_resolve_channel_tuples(["https://t.me/generation_drop"]))
 
-        self.assertEqual(result, [(-1001801709326, "GENERATION DROP / OPT 🌊", "main")])
-        ensure_membership.assert_awaited_once_with(client, "https://t.me/generation_drop")
+        self.assertEqual(result, [(-1001801709326, "GENERATION DROP / OPT 🌊", "main extra_photos")])
+        ensure_membership.assert_awaited_once_with(telegram_client_cls.return_value.return_value, "https://t.me/generation_drop")
         fetch_response.assert_not_awaited()
 
     def test_failure_tolerance_skips_bad_channel_and_keeps_batch_running(self) -> None:
@@ -118,7 +118,7 @@ class TelegramSubscriptionTests(unittest.TestCase):
                 )
             )
 
-        self.assertEqual(result, [(-1007, "Good Channel", "main")])
+        self.assertEqual(result, [(-1007, "Good Channel", "main extra_photos")])
 
 
 if __name__ == "__main__":

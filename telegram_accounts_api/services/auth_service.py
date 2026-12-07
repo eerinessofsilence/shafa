@@ -177,7 +177,7 @@ class AccountAuthService:
                     "На backend не настроены Telegram API-данные. "
                     "Укажи SHAFA_TELEGRAM_API_ID и SHAFA_TELEGRAM_API_HASH в .env или переменных окружения.",
                 )
-            reuse_status = self.telegram_auth.reuse_status(account)
+            reuse_status = await asyncio.to_thread(self.telegram_auth.reuse_status, account)
             if reuse_status is not None:
                 log(account_id, "INFO", "Telegram login already has an active pending step.")
                 return await self.get_telegram_status(account_id)
@@ -195,7 +195,7 @@ class AccountAuthService:
                 session_path=str(self.store.telegram_session_file(runtime_account)),
                 code_confirmed=False,
             )
-            result = self.telegram_auth.request_code(runtime_account)
+            result = await asyncio.to_thread(self.telegram_auth.request_code, runtime_account)
             if not result.ok:
                 log(account_id, "ERROR", f"Telegram verification code request failed: {result.message}")
                 raise TelegramOperationError(result.message)
@@ -218,7 +218,9 @@ class AccountAuthService:
             state = self.telegram_auth.load_auth_state(account)
             phone = str(state.get("phone_number") or account.phone_number or "").strip()
             runtime_account = self._with_phone(account, phone)
-            result = self.telegram_auth.submit_code(runtime_account, payload.code)
+            result = await asyncio.to_thread(
+                self.telegram_auth.submit_code, runtime_account, payload.code
+            )
             if not result.ok:
                 log(account_id, "ERROR", f"Telegram code submission failed: {result.message}")
                 raise TelegramOperationError(result.message)
@@ -238,7 +240,9 @@ class AccountAuthService:
         account = await self._get_account(account_id)
         log(account_id, "INFO", "Submitting Telegram 2FA password.")
         try:
-            result = self.telegram_auth.submit_password(account, payload.password)
+            result = await asyncio.to_thread(
+                self.telegram_auth.submit_password, account, payload.password
+            )
             if not result.ok:
                 log(account_id, "ERROR", f"Telegram password submission failed: {result.message}")
                 raise TelegramOperationError(result.message)
@@ -394,7 +398,7 @@ class AccountAuthService:
 
         if connected and cookies:
             try:
-                profile = self._fetch_shafa_profile(account, cookies)
+                profile = await asyncio.to_thread(self._fetch_shafa_profile, account, cookies)
             except Exception as exc:
                 log(account_id, "WARNING", f"Failed to fetch Shafa profile data: {exc}")
                 connected = False

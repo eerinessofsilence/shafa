@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import inspect
 import os
 import re
 import sys
@@ -202,7 +203,10 @@ async def _resolve_channel_records(links: list[str]) -> list[dict[str, object]]:
             telegram_client_cls=telegram_client_cls,
         )
     ) as client:
-        if not await client.is_user_authorized():
+        authorized = client.is_user_authorized()
+        if inspect.isawaitable(authorized):
+            authorized = await authorized
+        if not authorized:
             raise RuntimeError(
                 "Сессия Telegram отсутствует или не авторизована. Переподключи аккаунт в интерфейсе."
             )
@@ -421,11 +425,15 @@ class _connected_client:
         self.client = client
 
     async def __aenter__(self):
-        await self.client.connect()
+        result = self.client.connect()
+        if inspect.isawaitable(result):
+            await result
         return self.client
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
-        await self.client.disconnect()
+        result = self.client.disconnect()
+        if inspect.isawaitable(result):
+            await result
 
 
 def _runtime_channels_path() -> Path:

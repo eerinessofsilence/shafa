@@ -57,4 +57,6 @@ class GetSizesTests(unittest.TestCase):
                 },
             ],
         )
-        save_sizes.assert_called_once_with(sizes, catalog_slug="obuv/krossovki")
+        save_sizes.assert_called_once_with(
+            sizes, catalog_slug="obuv/krossovki", replace_catalog=True
+        )

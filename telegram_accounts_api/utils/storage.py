@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from shafa_control.file_storage import atomic_write_text, file_lock
+
 from .exceptions import StorageError
 
 
@@ -30,25 +32,35 @@ def read_json_list_file(path: Path) -> list[dict[str, Any]]:
 class JsonListStorage:
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._lock = asyncio.Lock()
 
     async def read(self) -> list[dict[str, Any]]:
-        async with self._lock:
-            return self._read_sync()
+        return await asyncio.to_thread(self._read_sync)
 
     async def write(self, payload: list[dict[str, Any]]) -> None:
-        async with self._lock:
-            self._write_sync(payload)
+        await asyncio.to_thread(self._write_sync, payload)
+
+    async def update(self, mutate):
+        return await asyncio.to_thread(self.update_sync, mutate)
+
+    def update_sync(self, mutate):
+        with file_lock(self.path):
+            payload = self._read_sync()
+            result = mutate(payload)
+            self._write_unlocked(payload)
+            return result
 
     def _read_sync(self) -> list[dict[str, Any]]:
         return read_json_list_file(self.path)
 
     def _write_sync(self, payload: list[dict[str, Any]]) -> None:
+        with file_lock(self.path):
+            self._write_unlocked(payload)
+
+    def _write_unlocked(self, payload: list[dict[str, Any]]) -> None:
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(
+            atomic_write_text(
+                self.path,
                 json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
             )
         except OSError as exc:
             raise StorageError(f"Failed to write JSON file: {self.path}") from exc

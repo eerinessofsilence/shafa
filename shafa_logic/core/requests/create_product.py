@@ -109,15 +109,18 @@ def create_product(
     effective_markup = get_price_markup(DEFAULT_MARKUP) if markup is None else markup
     payload = build_create_product_payload(photo_ids, product_raw_data, effective_markup)
     _log_create_product_payload(payload)
-    resp = ctx.request.post(
-        API_URL,
-        headers={
-            **base_headers(csrftoken),
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-        },
-        data=json.dumps(payload),
-    )
+    try:
+        resp = ctx.request.post(
+            API_URL,
+            headers={
+                **base_headers(csrftoken),
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            data=json.dumps(payload),
+        )
+    except Exception as exc:
+        raise RuntimeError(f"CREATE_RESULT_UNCERTAIN: {exc}") from exc
 
     data = read_response_json(resp)
     _log_create_product_response(data)
@@ -153,4 +156,7 @@ def create_product(
         if errors:
             raise RuntimeError(f"GraphQL errors: {errors}")
 
-    return data.get("data", {}).get("createProduct") or {}
+    product = data.get("data", {}).get("createProduct") or {}
+    if not product.get("createdProduct", {}).get("id"):
+        raise RuntimeError("Product creation response did not include a product ID")
+    return product

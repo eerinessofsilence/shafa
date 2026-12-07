@@ -6,7 +6,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 
 from shafa_control import Account, AccountSessionStore, TelegramAuthRuntime, TelegramAuthService
-from ui import AccountsPage, _preferred_project_dir
+from tests.session_fixtures import write_valid_telegram_session
 
 
 def _completed(returncode: int, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
@@ -210,7 +210,7 @@ def test_request_code_does_not_resend_when_waiting_for_password(tmp_path: Path) 
 def test_reuse_status_detects_existing_session(tmp_path: Path) -> None:
     store = AccountSessionStore(tmp_path, tmp_path / "accounts", tmp_path / "accounts_state.json")
     account = Account(id="acc", name="Test", path="/tmp/project")
-    store.telegram_session_file(account).write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(store.telegram_session_file(account))
     captured: list[list[str]] = []
 
     def runner(_account: Account, args: list[str]) -> subprocess.CompletedProcess:
@@ -232,7 +232,7 @@ def test_reuse_status_restores_session_from_login_state_path(tmp_path: Path) -> 
     account = Account(id="acc", name="Test", path="/tmp/project")
     external_session = tmp_path / "legacy" / "telegram.session"
     external_session.parent.mkdir(parents=True, exist_ok=True)
-    external_session.write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(external_session)
     store.telegram_login_state_file(account).write_text(
         (
             "{"
@@ -263,7 +263,7 @@ def test_copy_session_copies_session_and_credentials(tmp_path: Path) -> None:
     store = AccountSessionStore(tmp_path, tmp_path / "accounts", tmp_path / "accounts_state.json")
     source = Account(id="source", name="Source", path="/tmp/project", phone_number="+380501112233")
     target = Account(id="target", name="Target", path="/tmp/project")
-    store.telegram_session_file(source).write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(store.telegram_session_file(source))
     store.telegram_credentials_file(source).write_text(
         "SHAFA_TELEGRAM_API_ID=777000\nSHAFA_TELEGRAM_API_HASH=secret-hash\n",
         encoding="utf-8",
@@ -273,7 +273,7 @@ def test_copy_session_copies_session_and_credentials(tmp_path: Path) -> None:
 
     service.copy_session(source, target)
 
-    assert store.telegram_session_file(target).read_bytes() == b"SQLite format 3\x00payload"
+    assert store.is_valid_telegram_session(target) is True
     assert store.telegram_credentials_file(target).read_text(encoding="utf-8") == (
         "SHAFA_TELEGRAM_API_ID=777000\nSHAFA_TELEGRAM_API_HASH=secret-hash\n"
     )
@@ -282,7 +282,7 @@ def test_copy_session_copies_session_and_credentials(tmp_path: Path) -> None:
 def test_reuse_status_rejects_unauthorized_existing_session(tmp_path: Path) -> None:
     store = AccountSessionStore(tmp_path, tmp_path / "accounts", tmp_path / "accounts_state.json")
     account = Account(id="acc", name="Test", path="/tmp/project")
-    store.telegram_session_file(account).write_bytes(b"SQLite format 3\x00payload")
+    write_valid_telegram_session(store.telegram_session_file(account))
     service = TelegramAuthService(
         store,
         lambda *_args, **_kwargs: _completed(1, stderr="Сессия Telegram отсутствует или не авторизована."),
@@ -376,50 +376,3 @@ def test_auth_state_persists_phone_code_and_step(tmp_path: Path) -> None:
     assert state["phone_code_hash"] == "hash"
     assert state["session_path"] == "/tmp/telegram.session"
     assert state["code_confirmed"] is True
-
-
-def test_request_code_button_stays_clickable_for_selected_account_without_credentials() -> None:
-    class _FakeInput:
-        def __init__(self, value: str) -> None:
-            self._value = value
-
-        def text(self) -> str:
-            return self._value
-
-    class _FakeButton:
-        def __init__(self) -> None:
-            self.enabled: bool | None = None
-
-        def setEnabled(self, value: bool) -> None:
-            self.enabled = value
-
-    class _FakePage:
-        def __init__(self) -> None:
-            self.telegram_auth_in_progress = False
-            self.telegram_credentials_ready = False
-            self.phone_input = _FakeInput("")
-            self.telegram_code_input = _FakeInput("")
-            self.telegram_password_input = _FakeInput("")
-            self.telegram_auth_btn = _FakeButton()
-            self.telegram_submit_code_btn = _FakeButton()
-            self.telegram_submit_password_btn = _FakeButton()
-
-        def selected_row(self) -> int:
-            return 0
-
-    page = _FakePage()
-
-    AccountsPage._sync_telegram_button_state(page)
-
-    assert page.telegram_auth_btn.enabled is True
-    assert page.telegram_submit_code_btn.enabled is False
-    assert page.telegram_submit_password_btn.enabled is False
-
-
-def test_preferred_project_dir_uses_shafa_logic_subproject_when_available(tmp_path: Path) -> None:
-    (tmp_path / "main.py").write_text("from telegram_accounts_api.main import app\n", encoding="utf-8")
-    shafa_logic_dir = tmp_path / "shafa_logic"
-    shafa_logic_dir.mkdir()
-    (shafa_logic_dir / "main.py").write_text("print('cli')\n", encoding="utf-8")
-
-    assert _preferred_project_dir(tmp_path) == shafa_logic_dir

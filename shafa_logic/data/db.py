@@ -51,6 +51,7 @@ CREATION_PRODUCT_STATUS_PROCESSING = "processing"
 CREATION_PRODUCT_STATUS_CREATED = "created"
 CREATION_PRODUCT_STATUS_FAILED = "failed"
 CREATION_PRODUCT_STATUS_SKIPPED = "skipped"
+CREATION_PRODUCT_STATUS_UNCERTAIN = "uncertain"
 CREATION_PRODUCT_STATUS_DUPLICATE = "duplicate"
 TELEGRAM_DEACTIVATION_STATUS_PENDING = "pending"
 TELEGRAM_DEACTIVATION_STATUS_PROCESSING = "processing"
@@ -2642,6 +2643,7 @@ def claim_creation_product_for_creation(
             WHERE account_id = ?
               AND (
                     status IN (?, ?)
+                    OR (status = ? AND COALESCE(attempt_count, 0) < ?)
                     OR (
                         status = ?
                         AND processing_expires_at IS NOT NULL
@@ -2653,6 +2655,7 @@ def claim_creation_product_for_creation(
                     WHEN ? THEN 0
                     WHEN ? THEN 1
                     WHEN ? THEN 2
+                    WHEN ? THEN 3
                     ELSE 3
                 END,
                 datetime(updated_at) ASC,
@@ -2663,10 +2666,13 @@ def claim_creation_product_for_creation(
                 normalized_account_id,
                 CREATION_PRODUCT_STATUS_READY,
                 CREATION_PRODUCT_STATUS_NEW,
+                CREATION_PRODUCT_STATUS_FAILED,
+                MAX_PRODUCT_CREATE_ATTEMPTS,
                 CREATION_PRODUCT_STATUS_PROCESSING,
                 now,
                 CREATION_PRODUCT_STATUS_READY,
                 CREATION_PRODUCT_STATUS_NEW,
+                CREATION_PRODUCT_STATUS_FAILED,
                 CREATION_PRODUCT_STATUS_PROCESSING,
             ),
         ).fetchone()
@@ -2686,6 +2692,7 @@ def claim_creation_product_for_creation(
               AND account_id = ?
               AND (
                     status IN (?, ?)
+                    OR (status = ? AND COALESCE(attempt_count, 0) < ?)
                     OR (
                         status = ?
                         AND processing_expires_at IS NOT NULL
@@ -2702,6 +2709,8 @@ def claim_creation_product_for_creation(
                 normalized_account_id,
                 CREATION_PRODUCT_STATUS_READY,
                 CREATION_PRODUCT_STATUS_NEW,
+                CREATION_PRODUCT_STATUS_FAILED,
+                MAX_PRODUCT_CREATE_ATTEMPTS,
                 CREATION_PRODUCT_STATUS_PROCESSING,
                 now,
             ),
@@ -2757,6 +2766,7 @@ def mark_creation_product_failed(
     error_message: Optional[str],
     *,
     account_id: Optional[str] = None,
+    uncertain: bool = False,
 ) -> int:
     normalized_account_id = _current_account_id(account_id)
     normalized_error = str(error_message or "").strip() or None
@@ -2765,7 +2775,16 @@ def mark_creation_product_failed(
         conn.execute(
             """
             UPDATE creation_products
-            SET status = ?,
+            SET status = CASE
+                    WHEN ? THEN ?
+                    WHEN attempt_count >= ? THEN ?
+                    ELSE ?
+                END,
+                created_product_id = CASE
+                    WHEN ? THEN 'CREATE_RESULT_UNCERTAIN'
+                    WHEN attempt_count >= ? THEN 'SKIPPED_CREATE_RETRY_LIMIT'
+                    ELSE created_product_id
+                END,
                 last_error = ?,
                 processing_started_at = NULL,
                 processing_token = NULL,
@@ -2774,7 +2793,13 @@ def mark_creation_product_failed(
             WHERE account_id = ? AND channel_id = ? AND message_id = ?
             """,
             (
+                int(uncertain),
+                CREATION_PRODUCT_STATUS_UNCERTAIN,
+                MAX_PRODUCT_CREATE_ATTEMPTS,
+                CREATION_PRODUCT_STATUS_SKIPPED,
                 CREATION_PRODUCT_STATUS_FAILED,
+                int(uncertain),
+                MAX_PRODUCT_CREATE_ATTEMPTS,
                 normalized_error,
                 normalized_account_id,
                 int(channel_id),

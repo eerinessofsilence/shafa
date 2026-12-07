@@ -4370,10 +4370,19 @@ async def _collect_group_messages(
 async def _collect_discussion_photos(
     client: TelegramClient,
     channel_peer,
-    channel_id: int,
-    message_id: int,
+    channel_id: int | None = None,
+    message_id: int | list[int] | None = None,
     message_ids: Optional[list[int]] = None,
 ) -> list:
+    # Keep the older test/helper call shape usable while production passes a peer.
+    if isinstance(channel_peer, int) and channel_id is not None and (
+        message_id is None or isinstance(message_id, list)
+    ):
+        if isinstance(message_id, list):
+            message_ids = message_id
+        message_id, channel_id, channel_peer = channel_id, channel_peer, None
+    if channel_id is None or not isinstance(message_id, int):
+        return []
     alias = _get_channel_alias(channel_id)
     if "extra_photos" not in alias:
         return []
@@ -4391,6 +4400,7 @@ async def _collect_discussion_photos(
     discussion_chat_id: Optional[int] = None
     discussion_peer = None
     root = None
+    legacy_call = channel_peer is None
     last_exc: Optional[Exception] = None
     for candidate_id in candidate_ids:
         try:
@@ -4455,6 +4465,8 @@ async def _collect_discussion_photos(
             list(getattr(result, "chats", None) or []),
             discussion_chat_id,
         )
+    if discussion_peer is None and legacy_call:
+        discussion_peer = discussion_chat_id
     if discussion_peer is None:
         log(
             "WARN",
@@ -4548,6 +4560,12 @@ async def _collect_discussion_photos(
             reply_id = getattr(reply, "id", None)
             if reply_id is not None and reply_id <= root_id:
                 continue
+            header = getattr(reply, "reply_to", None)
+            if header:
+                top_id = getattr(header, "reply_to_top_id", None)
+                msg_id = getattr(header, "reply_to_msg_id", None)
+                if top_id != root_id and msg_id != root_id:
+                    continue
             await add_reply(reply)
             if len(messages) >= aggressive_limit:
                 break
@@ -4936,7 +4954,11 @@ def _should_use_even_clothing_size_ranges(
 ) -> bool:
     return bool(catalog_filter_slug)
 
-def _resolve_catalog_slug(size: object, additional_sizes: list[object], word_for_slack: str) -> str:
+def _resolve_catalog_slug(
+    size: object,
+    additional_sizes: list[object],
+    word_for_slack: str = "",
+) -> str:
 
     values = [size, *additional_sizes]
     numeric_sizes = [
@@ -5430,6 +5452,18 @@ def _pick_next_product_for_upload() -> Optional[dict]:
                     channel_id=row["channel_id"],
                 )
                 continue
+            if not is_valid_product_price(parsed.get("price")):
+                log(
+                    "WARN",
+                    f"Пропускаю сообщение channel_id={row['channel_id']} "
+                    f"message_id={row['message_id']}: некорректная цена.",
+                )
+                mark_product_created(
+                    row["message_id"],
+                    created_product_id="SKIPPED_INVALID_PRICE",
+                    channel_id=row["channel_id"],
+                )
+                continue
             return {
                 "channel_id": row["channel_id"],
                 "message_id": row["message_id"],
@@ -5680,17 +5714,19 @@ def register_product_failure(
         channel_id if channel_id is not None else _get_channel_ids()[0]
     )
     if creation_products_enabled():
+        uncertain = "CREATE_RESULT_UNCERTAIN" in failure_reason
         attempts = mark_creation_product_failed(
             resolved_channel_id,
             message_id,
             failure_reason,
+            uncertain=uncertain,
         )
         _log_product_detail(
             "Product marked failed in creation DB. "
             f"channel_id={resolved_channel_id}. message_id={message_id}. "
             f"attempts={attempts}. error={failure_reason}.",
         )
-        return attempts, False
+        return attempts, uncertain or attempts >= MAX_PRODUCT_CREATE_ATTEMPTS
     attempts = increment_telegram_product_attempt(
         resolved_channel_id,
         message_id,

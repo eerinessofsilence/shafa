@@ -35,6 +35,10 @@ export function buildApiUrl(path: string) {
 export function buildWebSocketUrl(path: string) {
   const url = new URL(buildApiUrl(path));
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const token = typeof window !== 'undefined' ? window.desktopShell?.apiToken : undefined;
+  if (token) {
+    url.searchParams.set('access_token', token);
+  }
 
   return url.toString();
 }
@@ -61,6 +65,9 @@ export async function request<T>(
       ...init,
       headers: {
         ...(isFormDataBody ? {} : { 'Content-Type': 'application/json' }),
+        ...(window.desktopShell?.apiToken
+          ? { Authorization: `Bearer ${window.desktopShell.apiToken}` }
+          : {}),
         ...(init?.headers ?? {}),
       },
     });

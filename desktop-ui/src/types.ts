@@ -24,6 +24,7 @@ export type MetricKind =
 
 export interface DesktopShellInfo {
   apiBaseUrl: string;
+  apiToken: string;
   platform: string;
   electronVersion: string;
   chromeVersion: string;

@@ -985,7 +985,12 @@ class DashboardService:
         recent_entry_key_limit: int,
         history_line_limit: int,
     ) -> tuple[date | None, dict[date, dict[str, int]], set[tuple[str, str, str]], int]:
-        if not log_file.exists() or not log_file.is_file():
+        log_files = [
+            log_file.with_name(f"{log_file.name}.{index}")
+            for index in range(20, 0, -1)
+        ] + [log_file]
+        log_files = [path for path in log_files if path.exists() and path.is_file()]
+        if not log_files:
             return None, {}, set(), 0
 
         earliest_entry_date: date | None = None
@@ -995,13 +1000,18 @@ class DashboardService:
         )
         scanned_lines = 0
 
-        try:
-            raw_lines = self._read_log_tail_lines(
-                log_file,
-                limit=history_line_limit,
-            )
-        except OSError:
-            return None, {}, set(), 0
+        raw_lines_by_file: list[list[str]] = []
+        remaining = max(1, history_line_limit)
+        for path in reversed(log_files):
+            if remaining <= 0:
+                break
+            try:
+                lines = self._read_log_tail_lines(path, limit=remaining)
+            except OSError:
+                continue
+            raw_lines_by_file.append(lines)
+            remaining -= len(lines)
+        raw_lines = [line for lines in reversed(raw_lines_by_file) for line in lines]
 
         for raw_line in raw_lines:
             scanned_lines += 1
@@ -1120,10 +1130,17 @@ class DashboardService:
 
     @staticmethod
     def _get_log_file_signature(log_file: Path) -> tuple[int, int] | None:
-        if not log_file.exists() or not log_file.is_file():
+        paths = [log_file, *(log_file.with_name(f"{log_file.name}.{i}") for i in range(1, 21))]
+        stats = []
+        for path in paths:
+            try:
+                if path.is_file():
+                    stats.append(path.stat())
+            except OSError:
+                continue
+        if not stats:
             return None
-        stat = log_file.stat()
-        return stat.st_mtime_ns, stat.st_size
+        return sum(stat.st_mtime_ns for stat in stats), sum(stat.st_size for stat in stats)
 
     @staticmethod
     def _build_entry_dedupe_key(entry: AccountLogEntry) -> tuple[str, str, str]:

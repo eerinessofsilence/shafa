@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { randomBytes } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
@@ -10,6 +11,7 @@ const BACKEND_START_TIMEOUT_MS = 30_000;
 const BACKEND_START_MAX_ATTEMPTS = 3;
 const BACKEND_START_RETRY_DELAY_MS = 1_500;
 const API_BASE_URL_ARGUMENT = "--shafa-api-base-url";
+const API_TOKEN_ARGUMENT = "--shafa-api-token";
 const DEFAULT_BACKEND_PORT = 8000;
 const TELEGRAM_ENV_KEYS = [
   "SHAFA_TELEGRAM_API_ID",
@@ -21,6 +23,7 @@ type TelegramEnvKey = (typeof TELEGRAM_ENV_KEYS)[number];
 let backendProcess: BackendProcess | null = null;
 let backendLogPath: string | null = null;
 let quitting = false;
+const apiToken = randomBytes(32).toString("hex");
 
 interface RetryableBackendStartupError extends Error {
   retryable?: boolean;
@@ -195,6 +198,7 @@ function resolveBackendEnvironment({
     ...env,
     PYTHONUNBUFFERED: "1",
     PYTHONIOENCODING: "utf-8",
+    SHAFA_API_TOKEN: apiToken,
     SHAFA_BACKEND_HOST: host,
     SHAFA_BACKEND_PORT: String(port),
     SHAFA_DESKTOP_DATA_DIR: userDataDir,
@@ -540,11 +544,35 @@ async function startBackend(): Promise<string> {
   throw new Error("Backend start attempts were exhausted.");
 }
 
-function stopBackend(): void {
-  if (!backendProcess || backendProcess.killed) {
+async function stopBackendGracefully(): Promise<void> {
+  const child = backendProcess;
+  if (!child || child.exitCode !== null) {
+    backendProcess = null;
     return;
   }
-  backendProcess.kill();
+
+  child.kill("SIGTERM");
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  const timedOut = createDelay(8_000);
+  await Promise.race([exited, timedOut]);
+  if (child.exitCode === null) {
+    if (process.platform === "win32") {
+      try {
+        await new Promise<void>((resolve) => {
+          const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            windowsHide: true,
+            stdio: "ignore",
+          });
+          killer.once("exit", () => resolve());
+          killer.once("error", () => resolve());
+        });
+      } catch {
+        child.kill("SIGKILL");
+      }
+    } else {
+      child.kill("SIGKILL");
+    }
+  }
   backendProcess = null;
 }
 
@@ -561,6 +589,7 @@ function createWindow(apiBaseUrl: string): void {
       preload: path.join(__dirname, "preload.js"),
       additionalArguments: [
         `${API_BASE_URL_ARGUMENT}=${encodeURIComponent(apiBaseUrl)}`,
+        `${API_TOKEN_ARGUMENT}=${apiToken}`,
       ],
       contextIsolation: true,
       nodeIntegration: false,
@@ -600,9 +629,13 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (quitting) {
+    return;
+  }
+  event.preventDefault();
   quitting = true;
-  stopBackend();
+  void stopBackendGracefully().finally(() => app.quit());
 });
 
 app.on("window-all-closed", () => {

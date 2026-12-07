@@ -14,8 +14,8 @@ class PickNextProductTests(unittest.TestCase):
 
     @patch("controller.data_controller._build_product_raw_data")
     @patch("controller.data_controller.parse_message")
-    @patch("controller.data_controller.mark_telegram_product_created")
-    @patch("controller.data_controller.claim_next_telegram_product_for_creation")
+    @patch("controller.data_controller.mark_creation_product_skipped")
+    @patch("controller.data_controller.claim_creation_product_for_creation")
     def test_skips_pending_row_with_invalid_price_after_reparse(
         self,
         claim_next_product,
@@ -23,8 +23,10 @@ class PickNextProductTests(unittest.TestCase):
         parse_message,
         build_product_raw_data,
     ):
-        with patch.dict(os.environ, {"SHAFA_ACCOUNT_ID": "acc-1"}, clear=False):
+        with patch.dict(os.environ, {"SHAFA_ACCOUNT_ID": "acc-1", "SHAFA_CREATION_PRODUCTS_DB_PATH": "test.db"}, clear=False):
             bad_row = {
+                "account_id": "acc-1",
+                "attempt_count": 1,
                 "channel_id": 1,
                 "message_id": 10,
                 "created_at": "2026-02-11 10:00:00",
@@ -32,6 +34,8 @@ class PickNextProductTests(unittest.TestCase):
                 "parsed_data": json.dumps({"name": "bad", "price": "20000", "size": "41"}),
             }
             good_row = {
+                "account_id": "acc-1",
+                "attempt_count": 1,
                 "channel_id": 1,
                 "message_id": 11,
                 "created_at": "2026-02-11 10:01:00",
@@ -59,18 +63,15 @@ class PickNextProductTests(unittest.TestCase):
             result = dc._pick_next_product_for_upload()
 
         mark_created.assert_called_once_with(
-            1,
-            10,
-            created_product_id="SKIPPED_INVALID_PRICE",
-            account_id="acc-1",
+            1, 10, "SKIPPED_INVALID_PRICE", created_product_id="SKIPPED_INVALID_PRICE"
         )
         self.assertIsNotNone(result)
         self.assertEqual(result["message_id"], 11)
 
     @patch("controller.data_controller._build_product_raw_data")
     @patch("controller.data_controller.parse_message")
-    @patch("controller.data_controller.mark_telegram_product_created")
-    @patch("controller.data_controller.claim_next_telegram_product_for_creation")
+    @patch("controller.data_controller.mark_creation_product_skipped")
+    @patch("controller.data_controller.claim_creation_product_for_creation")
     def test_skips_pending_row_without_price_or_size_after_reparse(
         self,
         claim_next_product,
@@ -78,8 +79,10 @@ class PickNextProductTests(unittest.TestCase):
         parse_message,
         build_product_raw_data,
     ):
-        with patch.dict(os.environ, {"SHAFA_ACCOUNT_ID": "acc-1"}, clear=False):
+        with patch.dict(os.environ, {"SHAFA_ACCOUNT_ID": "acc-1", "SHAFA_CREATION_PRODUCTS_DB_PATH": "test.db"}, clear=False):
             bad_row = {
+                "account_id": "acc-1",
+                "attempt_count": 1,
                 "channel_id": 1,
                 "message_id": 10,
                 "created_at": "2026-02-11 10:00:00",
@@ -87,6 +90,8 @@ class PickNextProductTests(unittest.TestCase):
                 "parsed_data": json.dumps({"name": "bad", "price": "180", "size": "035"}),
             }
             good_row = {
+                "account_id": "acc-1",
+                "attempt_count": 1,
                 "channel_id": 1,
                 "message_id": 11,
                 "created_at": "2026-02-11 10:01:00",
@@ -114,18 +119,15 @@ class PickNextProductTests(unittest.TestCase):
             result = dc._pick_next_product_for_upload()
 
         mark_created.assert_called_once_with(
-            1,
-            10,
-            created_product_id="SKIPPED_MISSING_DATA",
-            account_id="acc-1",
+            1, 10, "SKIPPED_MISSING_DATA", created_product_id="SKIPPED_MISSING_DATA"
         )
         self.assertIsNotNone(result)
         self.assertEqual(result["message_id"], 11)
 
     @patch("controller.data_controller._build_product_raw_data")
     @patch("controller.data_controller.parse_message")
-    @patch("controller.data_controller.mark_telegram_product_created")
-    @patch("controller.data_controller.claim_next_telegram_product_for_creation")
+    @patch("controller.data_controller.mark_creation_product_skipped")
+    @patch("controller.data_controller.claim_creation_product_for_creation")
     def test_skips_pending_row_without_name_after_reparse(
         self,
         claim_next_product,
@@ -133,8 +135,10 @@ class PickNextProductTests(unittest.TestCase):
         parse_message,
         build_product_raw_data,
     ):
-        with patch.dict(os.environ, {"SHAFA_ACCOUNT_ID": "acc-1"}, clear=False):
+        with patch.dict(os.environ, {"SHAFA_ACCOUNT_ID": "acc-1", "SHAFA_CREATION_PRODUCTS_DB_PATH": "test.db"}, clear=False):
             bad_row = {
+                "account_id": "acc-1",
+                "attempt_count": 1,
                 "channel_id": 1,
                 "message_id": 10,
                 "created_at": "2026-02-11 10:00:00",
@@ -142,6 +146,8 @@ class PickNextProductTests(unittest.TestCase):
                 "parsed_data": json.dumps({"name": "bad", "price": "1600", "size": "41"}),
             }
             good_row = {
+                "account_id": "acc-1",
+                "attempt_count": 1,
                 "channel_id": 1,
                 "message_id": 11,
                 "created_at": "2026-02-11 10:01:00",
@@ -169,10 +175,7 @@ class PickNextProductTests(unittest.TestCase):
             result = dc._pick_next_product_for_upload()
 
         mark_created.assert_called_once_with(
-            1,
-            10,
-            created_product_id="SKIPPED_MISSING_DATA",
-            account_id="acc-1",
+            1, 10, "SKIPPED_MISSING_DATA", created_product_id="SKIPPED_MISSING_DATA"
         )
         self.assertIsNotNone(result)
         self.assertEqual(result["message_id"], 11)

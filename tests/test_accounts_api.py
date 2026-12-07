@@ -15,6 +15,7 @@ from telegram_accounts_api.dependencies import get_account_service
 from telegram_accounts_api.main import app
 from telegram_accounts_api.services.account_service import AccountService
 from telegram_accounts_api.utils.storage import JsonListStorage
+from tests.session_fixtures import write_valid_telegram_session
 from tests.asgi_client import SyncASGITestClient, async_dependency
 
 
@@ -216,7 +217,7 @@ class AccountsApiTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        (account_dir / "telegram.session").write_bytes(b"SQLite format 3\x00payload")
+        write_valid_telegram_session(account_dir / "telegram.session")
 
         response = self.client.get("/accounts/acc-1")
 

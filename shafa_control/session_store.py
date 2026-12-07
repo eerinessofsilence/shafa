@@ -3,11 +3,17 @@ from __future__ import annotations
 import json
 import sqlite3
 import shutil
+import logging
+import tempfile
+from contextlib import closing
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import urlparse
 
 from .models import Account
+from .file_storage import atomic_write_text
+
+LOGGER = logging.getLogger(__name__)
 
 PENDING_TELEGRAM_AUTH_STEPS = {
     "WAIT_PHONE",
@@ -77,8 +83,8 @@ class AccountSessionStore:
         payload = [account.to_json() for account in accounts]
         self.accounts_dir.mkdir(parents=True, exist_ok=True)
         rendered = json.dumps(payload, ensure_ascii=False, indent=2)
-        self.index_file.write_text(rendered, encoding="utf-8")
-        self.legacy_state_file.write_text(rendered, encoding="utf-8")
+        atomic_write_text(self.index_file, rendered)
+        atomic_write_text(self.legacy_state_file, rendered)
         for account in accounts:
             self.write_account_manifest(account)
 
@@ -110,9 +116,9 @@ class AccountSessionStore:
             "proxy_assigned": bool(account.proxy_id),
             "logs_path": str(self.account_log_file(account)),
         }
-        manifest_path.write_text(
+        atomic_write_text(
+            manifest_path,
             json.dumps(manifest, ensure_ascii=False, indent=2),
-            encoding="utf-8",
         )
         return manifest_path
 
@@ -241,10 +247,14 @@ class AccountSessionStore:
         try:
             if path.stat().st_size <= 0:
                 return False
-            header = path.read_bytes()[:16]
-        except OSError:
+            with path.open("rb") as handle:
+                if handle.read(16) != b"SQLite format 3\x00":
+                    return False
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+                rows = conn.execute("SELECT dc_id, auth_key FROM sessions").fetchall()
+                return any(dc_id and isinstance(key, bytes) and len(key) == 256 for dc_id, key in rows)
+        except (OSError, sqlite3.Error):
             return False
-        return header.startswith(b"SQLite format 3") or path.suffix == ".session"
 
     def delete_telegram_session(self, account: Account) -> None:
         session_file = self.telegram_session_file(account)
@@ -292,7 +302,7 @@ class AccountSessionStore:
             f"SHAFA_TELEGRAM_API_ID={clean_api_id}\n"
             f"SHAFA_TELEGRAM_API_HASH={clean_api_hash}\n"
         )
-        path.write_text(rendered, encoding="utf-8")
+        atomic_write_text(path, rendered)
         self.write_account_manifest(account)
         return path
 
@@ -328,10 +338,7 @@ class AccountSessionStore:
             raise RuntimeError("Сессия Telegram исходного аккаунта недействительна.")
         target_file = self.telegram_session_file(target)
         target_file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_file, target_file)
-        source_journal = Path(f"{source_file}-journal")
-        if source_journal.exists():
-            shutil.copy2(source_journal, Path(f"{target_file}-journal"))
+        self._replace_telegram_session(source_file, target_file)
         if self.has_telegram_credentials(source):
             shutil.copy2(self.telegram_credentials_file(source), self.telegram_credentials_file(target))
         self.write_account_manifest(target)
@@ -349,11 +356,23 @@ class AccountSessionStore:
             raise RuntimeError("Импортированный файл сессии Telegram недействителен.")
         target_file = self.telegram_session_file(account)
         target_file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_path, target_file)
-        if not self.is_valid_telegram_session(account):
-            target_file.unlink(missing_ok=True)
-            raise RuntimeError("Импортированная сессия Telegram не прошла проверку.")
+        self._replace_telegram_session(source_path, target_file)
         self.write_account_manifest(account)
+
+    @classmethod
+    def _replace_telegram_session(cls, source: Path, target: Path) -> None:
+        # A SQLite backup includes committed WAL data without copying a live journal.
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".session", delete=False) as handle:
+            temporary_path = Path(handle.name)
+        try:
+            with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+                with closing(sqlite3.connect(temporary_path)) as dest:
+                    src.backup(dest)
+            if not cls.is_valid_telegram_session_path(temporary_path):
+                raise RuntimeError("Импортированная сессия Telegram не прошла проверку.")
+            temporary_path.replace(target)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
     def export_telegram_session(self, account: Account, target_path: Path) -> None:
         if not self.is_valid_telegram_session(account):
@@ -414,7 +433,7 @@ class AccountSessionStore:
         if not path.exists():
             return
         try:
-            with sqlite3.connect(path, timeout=_SQLITE_SESSION_TIMEOUT_SECONDS) as conn:
+            with closing(sqlite3.connect(path, timeout=_SQLITE_SESSION_TIMEOUT_SECONDS)) as conn, conn:
                 conn.execute(
                     f"PRAGMA busy_timeout = {int(_SQLITE_SESSION_TIMEOUT_SECONDS * 1000)}"
                 )
@@ -431,7 +450,5 @@ class AccountSessionStore:
         except sqlite3.Error as exc:
             if self._is_transient_sqlite_lock_error(exc):
                 return
-            path.unlink(missing_ok=True)
-            Path(f"{path}-journal").unlink(missing_ok=True)
-            Path(f"{path}-wal").unlink(missing_ok=True)
-            Path(f"{path}-shm").unlink(missing_ok=True)
+            LOGGER.warning("Could not clear cookies in %s; account database was preserved: %s", path, exc)
+            raise RuntimeError("Не удалось очистить cookies; база аккаунта сохранена.") from exc

@@ -168,6 +168,8 @@ class AccountRuntimeService:
         env["SHAFA_ACCOUNT_ID"] = account.id
         env["SHAFA_ACCOUNT_NAME"] = account.name
         env["SHAFA_ACCOUNT_PHONE"] = account.phone_number
+        env["SHAFA_TIMER_MINUTES"] = str(account.timer_minutes)
+        env["SHAFA_PARENT_MONITOR"] = "1"
         env["SHAFA_ACCOUNT_STATE_DIR"] = str(state_dir)
         env["SHAFA_STORAGE_STATE_PATH"] = str(self.store.auth_file(account))
         env["SHAFA_DB_PATH"] = str(self.store.db_file(account))
@@ -246,6 +248,7 @@ class AccountRuntimeService:
             encoding="utf-8",
             errors="replace",
             env=self.account_env(account, app_mode=app_mode, base_env=base_env),
+            timeout=120,
         )
 
     def export_channel_runtime_config(self, account: Account) -> Path:
