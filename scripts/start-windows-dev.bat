@@ -33,7 +33,16 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-for /f "delims=" %%P in ('"%PYTHON_EXE%" %PYTHON_ARGS% -c "import sys; print(sys.executable)"') do set "SHAFA_BACKEND_PYTHON=%%P"
+if /i "%PYTHON_EXE%"=="py" (
+  for /f "delims=" %%P in ('py %PYTHON_ARGS% -c "import sys; print(sys.executable)"') do set "SHAFA_BACKEND_PYTHON=%%P"
+) else (
+  set "SHAFA_BACKEND_PYTHON=%PYTHON_EXE%"
+)
+if not defined SHAFA_BACKEND_PYTHON (
+  echo Could not resolve the selected Python executable.
+  pause
+  exit /b 1
+)
 
 where npm >nul 2>nul
 if errorlevel 1 (
